@@ -196,7 +196,15 @@ final class MenuBarOverlayPanel: NSPanel {
         Timer.publish(every: 5, on: .main, in: .default)
             .autoconnect()
             .sink { [weak self] _ in
-                self?.insertUpdateFlag(.desktopWallpaper)
+                guard let self else {
+                    return
+                }
+                // The panel is ordered out while its display shows a fullscreen space.
+                // Show it again once the display has left that space.
+                if !isVisible && !isOwningDisplayFullscreen {
+                    needsShow = true
+                }
+                insertUpdateFlag(.desktopWallpaper)
             }
             .store(in: &c)
 
@@ -252,6 +260,21 @@ final class MenuBarOverlayPanel: NSPanel {
         updateFlags.insert(flag)
     }
 
+    /// A Boolean value that indicates whether the owning screen currently shows
+    /// a fullscreen space.
+    ///
+    /// When the displays share one set of spaces, the active space decides.
+    private var isOwningDisplayFullscreen: Bool {
+        guard
+            NSScreen.screensHaveSeparateSpaces,
+            let space = SpaceInfo.currentSpace(for: owningScreen.displayID),
+            space.spaceID != 0
+        else {
+            return SpaceInfo.activeSpace().isFullscreen
+        }
+        return space.isFullscreen
+    }
+
     /// Performs validation for the given validation kind. Returns the panel's
     /// owning display if successful. Returns `nil` on failure.
     private func validate(for kind: ValidationKind, with windows: [WindowInfo]) -> Bool {
@@ -269,6 +292,10 @@ final class MenuBarOverlayPanel: NSPanel {
         }
         guard !appState.activeSpace.isFullscreen else {
             MenuBarOverlayPanel.logger.debug("Active space is fullscreen. \(actionMessage, privacy: .public)")
+            return false
+        }
+        guard !isOwningDisplayFullscreen else {
+            MenuBarOverlayPanel.logger.debug("Owning display is fullscreen. \(actionMessage, privacy: .public)")
             return false
         }
         guard appState.menuBarManager.hasValidMenuBar(in: windows, for: owningScreen.displayID) else {
@@ -322,6 +349,14 @@ final class MenuBarOverlayPanel: NSPanel {
 
         guard appState.appearanceManager.overlayPanels.contains(self) else {
             MenuBarOverlayPanel.logger.warning("Overlay panel \(self) not retained")
+            return
+        }
+
+        // The panel cannot join a fullscreen space. If it is ordered front while its
+        // screen shows one, the window server moves it to the space of another display.
+        guard !isOwningDisplayFullscreen else {
+            MenuBarOverlayPanel.logger.debug("Owning display is fullscreen. Preventing overlay panel from showing.")
+            orderOut(nil)
             return
         }
 

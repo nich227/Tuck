@@ -15,6 +15,9 @@ final class MenuBarItemImageCache: ObservableObject {
         let cgImage: CGImage
 
         /// The scale factor of the image at the time of capture.
+        ///
+        /// The scale belongs to the display that the item was captured on. That
+        /// display is not always the one that shows the image.
         let scale: CGFloat
 
         /// The image's size, applying ``scale``.
@@ -107,9 +110,21 @@ final class MenuBarItemImageCache: ObservableObject {
 
     // MARK: Capturing Images
 
+    /// Returns the number of pixels for each point in an image that captures the
+    /// given bounds, or `nil` if the bounds are empty.
+    ///
+    /// The scale comes from the image, not from a screen. The cached display can
+    /// be another one than the display that the captured windows are on.
+    private nonisolated func captureScale(of image: CGImage, capturing bounds: CGRect) -> CGFloat? {
+        guard bounds.height > 0 else {
+            return nil
+        }
+        return CGFloat(image.height) / bounds.height
+    }
+
     /// Captures a composite image of the given items, then crops out an image
     /// for each item and returns the result.
-    private nonisolated func compositeCapture(_ items: [MenuBarItem], scale: CGFloat) -> CaptureResult {
+    private nonisolated func compositeCapture(_ items: [MenuBarItem]) -> CaptureResult {
         var result = CaptureResult()
 
         var windowIDs = [CGWindowID]()
@@ -132,6 +147,7 @@ final class MenuBarItemImageCache: ObservableObject {
 
         guard
             let compositeImage = ScreenCapture.captureWindows(with: windowIDs, option: captureOption),
+            let scale = captureScale(of: compositeImage, capturing: boundsUnion),
             CGFloat(compositeImage.width) == boundsUnion.width * scale, // Safety check.
             !compositeImage.isTransparent()
         else {
@@ -168,12 +184,16 @@ final class MenuBarItemImageCache: ObservableObject {
 
     /// Captures an image of each of the given items individually, then
     /// returns the result.
-    private nonisolated func individualCapture(_ items: [MenuBarItem], scale: CGFloat) -> CaptureResult {
+    private nonisolated func individualCapture(_ items: [MenuBarItem]) -> CaptureResult {
         var result = CaptureResult()
 
         for item in items {
+            // Don't use `item.bounds` first, it could be out of date.
+            let bounds = Bridging.getWindowBounds(for: item.windowID) ?? item.bounds
+
             guard
                 let image = ScreenCapture.captureWindow(with: item.windowID, option: captureOption),
+                let scale = captureScale(of: image, capturing: bounds),
                 !image.isTransparent()
             else {
                 result.excluded.append(item)
@@ -186,15 +206,15 @@ final class MenuBarItemImageCache: ObservableObject {
     }
 
     /// Captures the images of the given menu bar items and returns the result.
-    private nonisolated func captureImages(of items: [MenuBarItem], scale: CGFloat, appState: AppState) async -> CaptureResult {
+    private nonisolated func captureImages(of items: [MenuBarItem], appState: AppState) async -> CaptureResult {
         // Use individual capture after a move operation, since composite capture
         // doesn't account for overlapping items.
         if await appState.itemManager.lastMoveOperationOccurred(within: .seconds(2)) {
             logger.debug("Capturing individually due to recent item movement")
-            return individualCapture(items, scale: scale)
+            return individualCapture(items)
         }
 
-        let compositeResult = compositeCapture(items, scale: scale)
+        let compositeResult = compositeCapture(items)
 
         if compositeResult.excluded.isEmpty {
             return compositeResult // All items captured successfully.
@@ -207,7 +227,7 @@ final class MenuBarItemImageCache: ObservableObject {
             """
         )
 
-        var individualResult = individualCapture(compositeResult.excluded, scale: scale)
+        var individualResult = individualCapture(compositeResult.excluded)
 
         // Merge the successfully captured images from each result. Keep excluded
         // items as part of the result, so they can be logged elsewhere.
@@ -218,9 +238,9 @@ final class MenuBarItemImageCache: ObservableObject {
 
     /// Captures the images of the menu bar items in the given section and returns
     /// a dictionary containing the images, keyed by their menu bar item tags.
-    private func captureImages(for section: MenuBarSection.Name, scale: CGFloat, appState: AppState) async -> [MenuBarItemTag: CapturedImage] {
+    private func captureImages(for section: MenuBarSection.Name, appState: AppState) async -> [MenuBarItemTag: CapturedImage] {
         let items = await appState.itemManager.itemCache.managedItems(for: section)
-        let captureResult = await captureImages(of: items, scale: scale, appState: appState)
+        let captureResult = await captureImages(of: items, appState: appState)
         if !captureResult.excluded.isEmpty {
             logger.error("Some items failed capture: \(captureResult.excluded, privacy: .public)")
         }
@@ -241,12 +261,11 @@ final class MenuBarItemImageCache: ObservableObject {
 
         guard
             let displayID = await appState.itemManager.itemCache.displayID,
-            let screen = NSScreen.screens.first(where: { $0.displayID == displayID })
+            NSScreen.screens.contains(where: { $0.displayID == displayID })
         else {
             return
         }
 
-        let scale = screen.backingScaleFactor
         var newImages = [MenuBarItemTag: CapturedImage]()
 
         for section in sections {
@@ -254,7 +273,7 @@ final class MenuBarItemImageCache: ObservableObject {
                 continue
             }
 
-            let sectionImages = await captureImages(for: section, scale: scale, appState: appState)
+            let sectionImages = await captureImages(for: section, appState: appState)
 
             guard !sectionImages.isEmpty else {
                 logger.warning("Failed item image cache for \(section.logString, privacy: .public)")

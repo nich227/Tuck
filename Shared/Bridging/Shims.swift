@@ -11,10 +11,16 @@ import CoreGraphics
 typealias CGSConnectionID = Int32
 typealias CGSSpaceID = Int
 
-enum CGSSpaceType: UInt32 {
-    case user = 0
-    case system = 2
-    case fullscreen = 4
+/// The type of a space.
+///
+/// This is a struct, because a Swift enum does not have the layout of the
+/// value that `CGSSpaceGetType` returns.
+struct CGSSpaceType: RawRepresentable, Equatable {
+    let rawValue: UInt32
+
+    static let user = CGSSpaceType(rawValue: 0)
+    static let system = CGSSpaceType(rawValue: 2)
+    static let fullscreen = CGSSpaceType(rawValue: 4)
 }
 
 struct CGSSpaceMask: OptionSet {
@@ -163,3 +169,15 @@ func GetProcessForPID(
     _ pid: pid_t,
     _ psn: inout ProcessSerialNumber
 ) -> OSStatus
+
+// MARK: - CGWindowList
+
+/// Returns a composite image of the windows in the given array.
+///
+/// ScreenCaptureKit cannot capture a composite image of menu bar items that are off screen.
+@_silgen_name("CGWindowListCreateImageFromArray")
+func CGWindowListCreateImageFromArray(
+    _ screenBounds: CGRect,
+    _ windowArray: CFArray,
+    _ imageOption: CGWindowImageOption
+) -> Unmanaged<CGImage>?

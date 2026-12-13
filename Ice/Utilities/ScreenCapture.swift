@@ -78,7 +78,7 @@ enum ScreenCapture {
         let bounds = screenBounds ?? .null
         // ScreenCaptureKit doesn't support capturing images of offscreen menu bar
         // items, so we unfortunately have to use the deprecated CGWindowList API.
-        return CGImage(windowListFromArrayScreenBounds: bounds, windowArray: array, imageOption: option)
+        return CGWindowListCreateImageFromArray(bounds, array, option)?.takeRetainedValue()
     }
 
     /// Captures an image of a window.
